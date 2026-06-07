@@ -186,8 +186,50 @@ def fetch_pick_name_from_order(session: requests.Session, record: dict[str, Any]
     events = result.get("data") or []
     for event in events:
         if event.get("bizType") == "delivery_pick" or event.get("bizDesc") == "拣货":
-            return str(event.get("operateName") or event.get("operateAccount") or "").strip()
+            return str(event.get("operateAccount") or event.get("operateName") or "").strip()
     return ""
+
+
+def _resolve_one_wave(
+    wave_no: str,
+    storage_state: str,
+    start_time: str,
+    end_time: str,
+    page_size: int,
+    sample_limit: int,
+    max_retries: int = 3,
+) -> tuple[str, str]:
+    """查询单个波次的拣货人姓名（供并发调用，带限流重试）
+
+    逐个检查 records 直到找到拣货事件，不靠固定 sample_limit 碰运气。
+    大多数波次第一条就命中，极少数需要扫到后面。
+    """
+    import random as _random
+
+    if not wave_no:
+        return (wave_no, "")
+    session = create_omp_session(storage_state)
+    for attempt in range(max_retries + 1):
+        try:
+            records = fetch_delivery_records_by_wave(session, wave_no, start_time, end_time, page_size)
+            names: list[str] = []
+            # 逐个查，找到 N 个有拣货事件的记录后取多数
+            for record in records:
+                name = fetch_pick_name_from_order(session, record)
+                if name:
+                    names.append(name)
+                    if len(names) >= sample_limit:
+                        break
+            picker = Counter(names).most_common(1)[0][0] if names else ""
+            return (wave_no, picker)
+        except Exception as exc:
+            msg = str(exc)
+            if "Query in progress" in msg and attempt < max_retries:
+                time_module.sleep(1.5 + _random.random() * 2)
+                continue
+            if attempt < max_retries:
+                time_module.sleep(0.5)
+    return (wave_no, "")
 
 
 def resolve_picker_names(
@@ -200,7 +242,7 @@ def resolve_picker_names(
     wave_limit: int = 0,
     sleep_seconds: float = 0.0,
 ) -> dict[str, str]:
-    """批量解析波次号对应的拣货人姓名"""
+    """批量解析波次号对应的拣货人姓名（串行）"""
     session = create_omp_session(storage_state)
     result: dict[str, str] = {}
     target_wave_nos = wave_nos[:wave_limit] if wave_limit > 0 else wave_nos
@@ -224,6 +266,53 @@ def resolve_picker_names(
 
         if sleep_seconds > 0:
             time_module.sleep(sleep_seconds)
+
+    return result
+
+
+def resolve_picker_names_parallel(
+    wave_nos: list[str],
+    storage_state: str,
+    start_time: str,
+    end_time: str,
+    page_size: int = 20,
+    sample_limit: int = 3,
+    wave_limit: int = 0,
+    max_workers: int = 4,
+    sleep_seconds: float = 0.0,
+) -> dict[str, str]:
+    """批量解析波次号对应的拣货人姓名（并发版，含限流重试 + 错峰提交）
+
+    max_workers 默认 4，OMP 服务端并发过高会返回 "Query in progress"。
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    target_wave_nos = wave_nos[:wave_limit] if wave_limit > 0 else wave_nos
+    result: dict[str, str] = {}
+    total = len(target_wave_nos)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {}
+        stagger = 0
+        for wave_no in target_wave_nos:
+            if not wave_no:
+                continue
+            # 错峰提交：每个间隔 0.25s，避免 burst 触发限流
+            if stagger > 0:
+                time_module.sleep(sleep_seconds or 0.25)
+            futures[executor.submit(
+                _resolve_one_wave, wave_no, storage_state,
+                start_time, end_time, page_size, sample_limit,
+            )] = wave_no
+            stagger += 1
+
+        done = 0
+        for future in as_completed(futures):
+            wave_no, picker = future.result()
+            done += 1
+            if picker:
+                result[wave_no] = picker
+            print(f"picker {done}/{total} {wave_no}: {picker or '-'}", flush=True)
 
     return result
 

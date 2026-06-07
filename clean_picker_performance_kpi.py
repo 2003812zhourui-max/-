@@ -12,15 +12,27 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 
-from omp_api import resolve_picker_names
+from kpi_common import (
+    auto_width,
+    find_header,
+    find_header_optional,
+    format_date,
+    format_datetime,
+    parse_datetime,
+    parse_kpi_date,
+    parse_number,
+    pick_time_exclusion_window,
+    picker_search_window,
+    round2,
+)
+from omp_api import resolve_picker_names_parallel
 
 # ── Sheet 名称 ──────────────────────────────────────────────
 MAIN_SHEET = "出库单"
@@ -144,87 +156,6 @@ BRONZE_FILL = PatternFill(start_color="CD7F32", end_color="CD7F32", fill_type="s
 
 
 # ── 辅助函数 ────────────────────────────────────────────────
-def compact_header(value: Any) -> str:
-    return " ".join(str(value or "").replace("\n", " ").split())
-
-
-def find_header(headers: list[Any], candidates: list[str]) -> int:
-    """从候选列名中匹配 Excel 列索引"""
-    normalized_candidates = [compact_header(c) for c in candidates]
-    for index, header in enumerate(headers):
-        if compact_header(header) in normalized_candidates:
-            return index
-    raise RuntimeError(f"Excel missing required column. Tried: {candidates}")
-
-
-def find_header_optional(headers: list[Any], candidates: list[str]) -> int | None:
-    """可选的列匹配，找不到返回 None"""
-    try:
-        return find_header(headers, candidates)
-    except RuntimeError:
-        return None
-
-
-def parse_datetime(value: Any) -> datetime | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
-    if isinstance(value, date):
-        return datetime.combine(value, time.min)
-    text = str(value).strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M"):
-        try:
-            return datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-    return None
-
-
-def parse_number(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value).strip().replace(",", ""))
-    except ValueError:
-        return None
-
-
-def format_date(value: date) -> str:
-    return value.strftime("%Y/%m/%d")
-
-
-def format_datetime(value: datetime | None) -> str:
-    return "" if value is None else value.strftime("%Y/%m/%d %H:%M:%S")
-
-
-def round2(value: float) -> float:
-    return round(value, 2)
-
-
-def picker_search_window(kpi_day: date) -> tuple[datetime, datetime]:
-    """拣货人查询的时间窗口（同 KPI 窗口）"""
-    start_at = datetime.combine(kpi_day - timedelta(days=1), time(22, 30, 0))
-    if kpi_day.weekday() == 4:
-        end_at = datetime.combine(kpi_day, time(23, 59, 59))
-    else:
-        end_at = datetime.combine(kpi_day, time(22, 30, 0))
-    return start_at, end_at
-
-
-def pick_time_exclusion_window(kpi_day: date) -> tuple[datetime, datetime]:
-    """拣货时间排除窗口（前一天 22:30 ~ 当天 10:30 的数据不参与绩效统计）"""
-    start_at = datetime.combine(kpi_day - timedelta(days=1), time(22, 30, 0))
-    end_at = datetime.combine(kpi_day, time(10, 30, 0))
-    return start_at, end_at
-
-
 # ── 样式设置 ────────────────────────────────────────────────
 def style_sheet(ws: Any, header_fill=None, header_font=None) -> None:
     """统一设置 sheet 样式"""
@@ -239,16 +170,6 @@ def style_sheet(ws: Any, header_fill=None, header_font=None) -> None:
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
     ws.sheet_properties.tabColor = "4472C4"
-
-
-def auto_width(ws: Any, max_width: int = 36) -> None:
-    for column_cells in ws.columns:
-        column_letter = get_column_letter(column_cells[0].column)
-        width = 10
-        for cell in column_cells:
-            value = "" if cell.value is None else str(cell.value)
-            width = max(width, min(len(value) + 2, max_width))
-        ws.column_dimensions[column_letter].width = width
 
 
 # ── 数据提取 ────────────────────────────────────────────────
@@ -506,7 +427,7 @@ def clean_picker_performance(
         default_start, default_end = picker_search_window(kpi_day)
         start_time = args.picker_start_time or default_start.strftime("%Y-%m-%d %H:%M:%S")
         end_time = args.picker_end_time or default_end.strftime("%Y-%m-%d %H:%M:%S")
-        picker_names = resolve_picker_names(
+        picker_names = resolve_picker_names_parallel(
             wave_nos=wave_nos,
             storage_state=args.storage_state,
             start_time=start_time,
@@ -579,11 +500,7 @@ def main() -> None:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{input_path.stem}_picker_performance.xlsx"
 
-    clean_picker_performance(input_path, output_path, _parse_kpi_date(args.kpi_date), args)
-
-
-def _parse_kpi_date(value: str) -> date:
-    return datetime.strptime(value, "%Y-%m-%d").date()
+    clean_picker_performance(input_path, output_path, parse_kpi_date(args.kpi_date), args)
 
 
 if __name__ == "__main__":

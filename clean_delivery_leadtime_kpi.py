@@ -14,13 +14,23 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+
+from kpi_common import (
+    auto_width,
+    find_header,
+    find_header_optional,
+    format_date,
+    format_datetime,
+    hours_between,
+    median,
+    parse_datetime,
+)
 
 # ── Sheet 名称 ──────────────────────────────────────────────
 MAIN_SHEET = "出库单"
@@ -98,72 +108,6 @@ YELLOW_FILL = PatternFill(start_color="FFF9C4", end_color="FFF9C4", fill_type="s
 
 
 # ── 辅助函数 ────────────────────────────────────────────────
-def compact_header(value: Any) -> str:
-    return " ".join(str(value or "").replace("\n", " ").split())
-
-
-def find_header(headers: list[Any], candidates: list[str]) -> int:
-    normalized_candidates = [compact_header(c) for c in candidates]
-    for index, header in enumerate(headers):
-        if compact_header(header) in normalized_candidates:
-            return index
-    raise RuntimeError(f"Excel missing required column. Tried: {candidates}")
-
-
-def find_header_optional(headers: list[Any], candidates: list[str]) -> int | None:
-    try:
-        return find_header(headers, candidates)
-    except RuntimeError:
-        return None
-
-
-def parse_datetime(value: Any) -> datetime | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
-    if isinstance(value, date):
-        return datetime.combine(value, time.min)
-    text = str(value).strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M"):
-        try:
-            return datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-    return None
-
-
-def format_date(value: date) -> str:
-    return value.strftime("%Y/%m/%d")
-
-
-def format_datetime(value: datetime | None) -> str:
-    return "" if value is None else value.strftime("%Y/%m/%d %H:%M:%S")
-
-
-def round2(value: float) -> float:
-    return round(value, 2)
-
-
-def hours_between(start_dt: datetime, end_dt: datetime) -> float:
-    """计算两个时间之间的小时数"""
-    return round2((end_dt - start_dt).total_seconds() / 3600.0)
-
-
-def median(values: list[float]) -> float:
-    """计算中位数"""
-    if not values:
-        return 0.0
-    sorted_vals = sorted(values)
-    n = len(sorted_vals)
-    if n % 2 == 0:
-        return round2((sorted_vals[n // 2 - 1] + sorted_vals[n // 2]) / 2)
-    else:
-        return round2(sorted_vals[n // 2])
-
-
 # ── 样式设置 ────────────────────────────────────────────────
 def style_sheet(ws: Any) -> None:
     for cell in ws[1]:
@@ -172,16 +116,6 @@ def style_sheet(ws: Any) -> None:
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
-
-
-def auto_width(ws: Any, max_width: int = 36) -> None:
-    for column_cells in ws.columns:
-        column_letter = get_column_letter(column_cells[0].column)
-        width = 10
-        for cell in column_cells:
-            value = "" if cell.value is None else str(cell.value)
-            width = max(width, min(len(value) + 2, max_width))
-        ws.column_dimensions[column_letter].width = width
 
 
 # ── 数据提取 ────────────────────────────────────────────────

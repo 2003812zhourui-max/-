@@ -16,7 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,8 @@ from typing import Any
 PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
+
+from kpi_common import kpi_window
 
 
 def run_export(args: argparse.Namespace, kpi_day: date, output_dir: Path) -> Path:
@@ -35,7 +37,7 @@ def run_export(args: argparse.Namespace, kpi_day: date, output_dir: Path) -> Pat
         session_from_args,
     )
 
-    start_at, end_at = _kpi_window(kpi_day)
+    start_at, end_at = kpi_window(kpi_day)
     start_time = start_at.strftime("%Y-%m-%d %H:%M:%S")
     end_time = end_at.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -121,16 +123,6 @@ def run_kpi_leadtime(args: argparse.Namespace, input_path: Path, output_dir: Pat
     output_path = output_dir / f"{input_path.stem}_leadtime_kpi.xlsx"
     clean_leadtime(input_path, output_path, kpi_day)
     return output_path
-
-
-def _kpi_window(kpi_day: date) -> tuple[datetime, datetime]:
-    """计算 KPI 时间窗口"""
-    start_at = datetime.combine(kpi_day - timedelta(days=1), datetime.strptime("22:30:00", "%H:%M:%S").time())
-    if kpi_day.weekday() == 4:
-        end_at = datetime.combine(kpi_day, datetime.strptime("23:59:59", "%H:%M:%S").time())
-    else:
-        end_at = datetime.combine(kpi_day, datetime.strptime("22:30:00", "%H:%M:%S").time())
-    return start_at, end_at
 
 
 def main() -> None:
