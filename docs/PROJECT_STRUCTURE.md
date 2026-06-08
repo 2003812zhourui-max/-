@@ -5,6 +5,7 @@
 ## 推荐入口
 
 - `run_kpi_combined.py`：推荐的组合 KPI 入口，一个 Excel 输出所有 KPI sheet。当前是新增文件，确认稳定后可以作为日常主入口。
+- `run_delivery_pick_kpi_batch.py`????? KPI ???????????? KPI ?????????????????????
 - `run_kpi_pipeline.py`：批量流水线入口，导出原始 Excel 后分别生成多个 KPI 文件。
 - `run_delivery_kpi_once.py`：旧的出库 KPI 单次入口，只覆盖出库波次 KPI，适合兼容旧用法。
 
@@ -18,7 +19,7 @@
 
 ## KPI 清洗模块
 
-- `clean_delivery_kpi.py`：出库波次 KPI，保留出库单主 sheet，生成拣货时间过滤和波次汇总 sheet。
+- `clean_delivery_kpi.py`：出库波次 KPI，保留出库单主 sheet，生成拣货时间窗口和波次汇总 sheet。
 - `clean_picker_performance_kpi.py`：拣货人绩效 KPI。
 - `clean_delivery_leadtime_kpi.py`：出库时效 KPI。
 - `clean_receiving_kpi.py`：入库 KPI。

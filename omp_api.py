@@ -127,34 +127,53 @@ def fetch_delivery_records_by_wave(
     start_time: str,
     end_time: str,
     page_size: int,
+    max_pages: int = 50,
 ) -> list[dict[str, Any]]:
-    """根据波次号查询出库单列表"""
-    payload = delivery_page_payload(wave_no, start_time, end_time, page_size)
-    body = compact_json_text(payload)
-    try:
-        track_key = track_key_for_text(body)
-    except Exception:
-        track_key = os.environ.get("OMP_TRACK_KEY", "").strip()
-    if not track_key:
-        raise RuntimeError("Could not generate Track-Key for delivery page request.")
+    """Fetch delivery records for one wave, paging through the result set."""
+    all_records: list[dict[str, Any]] = []
+    max_pages = max(1, max_pages)
 
-    response = session.post(
-        f"{API_ORIGIN}/gateway/omp/order/delivery/page",
-        data=body.encode("utf-8"),
-        headers={
-            "Content-Type": "application/json;charset=UTF-8",
-            "Track-Key": track_key,
-            "Referer": f"{API_ORIGIN}/globalOrder/parcel",
-        },
-        timeout=60,
-    )
-    response.raise_for_status()
-    result = response.json()
-    if result.get("code") != 200:
-        raise RuntimeError(f"delivery page failed for {wave_no}: {result}")
-    records = (result.get("data") or {}).get("records") or []
-    return records if isinstance(records, list) else []
+    for current in range(1, max_pages + 1):
+        payload = delivery_page_payload(wave_no, start_time, end_time, page_size, current=current)
+        body = compact_json_text(payload)
+        try:
+            track_key = track_key_for_text(body)
+        except Exception:
+            track_key = os.environ.get("OMP_TRACK_KEY", "").strip()
+        if not track_key:
+            raise RuntimeError("Could not generate Track-Key for delivery page request.")
 
+        response = session.post(
+            f"{API_ORIGIN}/gateway/omp/order/delivery/page",
+            data=body.encode("utf-8"),
+            headers={
+                "Content-Type": "application/json;charset=UTF-8",
+                "Track-Key": track_key,
+                "Referer": f"{API_ORIGIN}/globalOrder/parcel",
+            },
+            timeout=60,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if result.get("code") != 200:
+            raise RuntimeError(f"delivery page failed for {wave_no}: {result}")
+
+        data = result.get("data") or {}
+        records = data.get("records") or data.get("list") or []
+        if not isinstance(records, list):
+            records = []
+        all_records.extend(records)
+
+        pages = int(data.get("pages") or data.get("totalPage") or 0)
+        total = int(data.get("total") or 0)
+        if pages and current >= pages:
+            break
+        if total and len(all_records) >= total:
+            break
+        if len(records) < page_size:
+            break
+
+    return all_records
 
 def fetch_pick_name_from_order(session: requests.Session, record: dict[str, Any]) -> str:
     """从订单日志中提取拣货人姓名"""
@@ -185,9 +204,286 @@ def fetch_pick_name_from_order(session: requests.Session, record: dict[str, Any]
 
     events = result.get("data") or []
     for event in events:
-        if event.get("bizType") == "delivery_pick" or event.get("bizDesc") == "拣货":
+        if event.get("bizType") == "delivery_pick" or event.get("bizDesc") == "\u62e3\u8d27":
             return str(event.get("operateAccount") or event.get("operateName") or "").strip()
     return ""
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Reviewer / operator resolution (KPI #2: 一单一件复核)
+# ═══════════════════════════════════════════════════════════════
+
+REVIEW_EVENT_BIZ_TYPES = [
+    "delivery_review",
+    "review",
+    "check",
+    "scan",
+]
+
+REVIEW_EVENT_KEYWORDS_CN = [
+    "复核",
+    "复合",       # voice-transcription error for 复核
+    "扫码",
+    "扫描",
+]
+
+REVIEW_EVENT_KEYWORDS_EN = [
+    "review",
+    "check",
+    "scan",
+]
+
+
+def _match_review_event(event: dict[str, Any]) -> bool:
+    """Check if an event from log/progress is a review/scan event.
+
+    Priority:
+      1. bizType exact match
+      2. Chinese keyword match in known fields
+      3. English keyword match in known fields
+    """
+    biz_type = str(event.get("bizType") or "").strip().lower()
+    if biz_type in REVIEW_EVENT_BIZ_TYPES:
+        return True
+
+    search_fields = [
+        "bizType",
+        "bizName",
+        "bizDesc",
+        "operateType",
+        "operationName",
+        "content",
+        "remark",
+    ]
+
+    # Chinese keyword match
+    for field in search_fields:
+        value = str(event.get(field) or "")
+        for kw in REVIEW_EVENT_KEYWORDS_CN:
+            if kw in value:
+                return True
+
+    # English keyword match
+    for field in search_fields:
+        value = str(event.get(field) or "").lower()
+        for kw in REVIEW_EVENT_KEYWORDS_EN:
+            if kw in value:
+                return True
+
+    return False
+
+
+def fetch_review_name_from_order(
+    session: requests.Session,
+    record: dict[str, Any],
+) -> dict[str, str]:
+    """From order log/progress, extract reviewer (account + name).
+
+    Returns a dict with 'account' and 'name' keys.
+    Differs from fetch_pick_name_from_order: looks for review/scan events
+    instead of delivery_pick events.
+    """
+    delivery_no = str(record.get("deliveryNo") or "").strip()
+    customer_code = str(record.get("customerCode") or "").strip()
+    wh_code = str(record.get("whCode") or "").strip()
+    source_no = str(record.get("sourceNo") or "").strip()
+    if not delivery_no or not customer_code or not wh_code:
+        return {"account": "", "name": ""}
+
+    query = urlencode({
+        "billType": "delivery_packet",
+        "billNo": delivery_no,
+        "customerCode": customer_code,
+        "whCode": wh_code,
+    })
+    response = session.get(
+        f"{API_ORIGIN}/gateway/omp/order/log/progress?{query}",
+        headers={
+            "Referer": f"{API_ORIGIN}/globalOrder/parcelDetail/{customer_code}/{wh_code}/{delivery_no}/{source_no}"
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    result = response.json()
+    if result.get("code") != 200:
+        return {"account": "", "name": ""}
+
+    events = result.get("data") or []
+    for event in events:
+        if _match_review_event(event):
+            account = str(event.get("operateAccount") or "").strip()
+            name = str(event.get("operateName") or "").strip()
+            if account or name:
+                return {"account": account, "name": name}
+
+    return {"account": "", "name": ""}
+
+
+def _resolve_one_wave_reviewer(
+    wave_no: str,
+    storage_state: str,
+    start_time: str,
+    end_time: str,
+    page_size: int,
+    sample_limit: int,
+    max_retries: int = 3,
+) -> dict[str, Any]:
+    """Resolve reviewer for a single wave (concurrent-safe, with retry).
+
+    Returns {"wave_no": str, "account": str, "name": str}.
+    """
+    import random as _random
+
+    if not wave_no:
+        return {"wave_no": wave_no, "account": "", "name": ""}
+
+    session = create_omp_session(storage_state)
+    for attempt in range(max_retries + 1):
+        try:
+            records = fetch_delivery_records_by_wave(
+                session, wave_no, start_time, end_time, page_size,
+            )
+            accounts: list[str] = []
+            names: list[str] = []
+            for record in records:
+                info = fetch_review_name_from_order(session, record)
+                if info["account"]:
+                    accounts.append(info["account"])
+                    if info["name"]:
+                        names.append(info["name"])
+                    if len(accounts) >= sample_limit:
+                        break
+
+            if accounts:
+                from collections import Counter
+                account = Counter(accounts).most_common(1)[0][0]
+                name = Counter([n for n in names if n]).most_common(1)[0][0] if names else account
+                return {"wave_no": wave_no, "account": account, "name": name}
+            return {"wave_no": wave_no, "account": "", "name": ""}
+        except Exception as exc:
+            msg = str(exc)
+            if "Query in progress" in msg and attempt < max_retries:
+                time_module.sleep(1.5 + _random.random() * 2)
+                continue
+            if attempt < max_retries:
+                time_module.sleep(0.5)
+    return {"wave_no": wave_no, "account": "", "name": ""}
+
+
+def resolve_reviewer_names_parallel(
+    wave_nos: list[str],
+    storage_state: str,
+    start_time: str,
+    end_time: str,
+    page_size: int = 20,
+    sample_limit: int = 3,
+    wave_limit: int = 0,
+    max_workers: int = 4,
+) -> dict[str, dict[str, str]]:
+    """Batch resolve reviewer names by wave number (concurrent, with retry).
+
+    Returns {wave_no: {"account": str, "name": str}}.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    target_wave_nos = wave_nos[:wave_limit] if wave_limit > 0 else wave_nos
+    result: dict[str, dict[str, str]] = {}
+    total = len(target_wave_nos)
+
+    # First round: normal concurrency
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {}
+        for i, wave_no in enumerate(target_wave_nos):
+            if not wave_no:
+                continue
+            if i > 0:
+                time_module.sleep(0.25)
+            futures[executor.submit(
+                _resolve_one_wave_reviewer,
+                wave_no, storage_state,
+                start_time, end_time, page_size, sample_limit,
+            )] = wave_no
+
+        done = 0
+        for future in as_completed(futures):
+            info = future.result()
+            done += 1
+            if info["account"]:
+                result[info["wave_no"]] = {"account": info["account"], "name": info["name"]}
+            label = info.get("account") or info.get("name") or "-"
+            print(f"reviewer {done}/{total} {info['wave_no']}: {label}", flush=True)
+
+    # Retry missed waves
+    missed = [w for w in target_wave_nos if w and not result.get(w)]
+    if missed:
+        print(f"\nRetrying {len(missed)} missed waves for reviewer ...", flush=True)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = {}
+            for wave_no in missed:
+                time_module.sleep(0.5)
+                futures[executor.submit(
+                    _resolve_one_wave_reviewer,
+                    wave_no, storage_state,
+                    start_time, end_time, page_size, sample_limit,
+                    max_retries=6,
+                )] = wave_no
+            done = 0
+            for future in as_completed(futures):
+                info = future.result()
+                done += 1
+                if info["account"]:
+                    result[info["wave_no"]] = {"account": info["account"], "name": info["name"]}
+                label = info.get("account") or info.get("name") or "-"
+                print(f"retry {done}/{len(missed)} {info['wave_no']}: {label}", flush=True)
+
+    return result
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Generalized operator resolution (unified picker + reviewer)
+# ═══════════════════════════════════════════════════════════════
+
+def resolve_operator_names_parallel(
+    wave_nos: list[str],
+    storage_state: str,
+    start_time: str,
+    end_time: str,
+    operator_type: str = "reviewer",
+    page_size: int = 20,
+    sample_limit: int = 3,
+    wave_limit: int = 0,
+    max_workers: int = 4,
+) -> dict[str, dict[str, str]]:
+    """Generalized operator resolution — picker or reviewer.
+
+    Args:
+        operator_type: "picker" → uses existing picker resolution,
+                       "reviewer" → uses new reviewer resolution.
+    """
+    if operator_type == "picker":
+        # Use existing picker resolution, adapt return format
+        raw = resolve_picker_names_parallel(
+            wave_nos=wave_nos,
+            storage_state=storage_state,
+            start_time=start_time,
+            end_time=end_time,
+            page_size=page_size,
+            sample_limit=sample_limit,
+            wave_limit=wave_limit,
+            max_workers=max_workers,
+        )
+        return {wn: {"account": name, "name": name} for wn, name in raw.items()}
+
+    return resolve_reviewer_names_parallel(
+        wave_nos=wave_nos,
+        storage_state=storage_state,
+        start_time=start_time,
+        end_time=end_time,
+        page_size=page_size,
+        sample_limit=sample_limit,
+        wave_limit=wave_limit,
+        max_workers=max_workers,
+    )
 
 
 def _resolve_one_wave(
@@ -198,22 +494,26 @@ def _resolve_one_wave(
     page_size: int,
     sample_limit: int,
     max_retries: int = 3,
+    max_pages: int = 50,
 ) -> tuple[str, str]:
-    """查询单个波次的拣货人姓名（供并发调用，带限流重试）
-
-    逐个检查 records 直到找到拣货事件，不靠固定 sample_limit 碰运气。
-    大多数波次第一条就命中，极少数需要扫到后面。
-    """
+    """Resolve the picker for one wave with retries and full-page scanning."""
     import random as _random
 
     if not wave_no:
         return (wave_no, "")
-    session = create_omp_session(storage_state)
+
     for attempt in range(max_retries + 1):
         try:
-            records = fetch_delivery_records_by_wave(session, wave_no, start_time, end_time, page_size)
+            session = create_omp_session(storage_state)
+            records = fetch_delivery_records_by_wave(
+                session,
+                wave_no,
+                start_time,
+                end_time,
+                page_size,
+                max_pages=max_pages,
+            )
             names: list[str] = []
-            # 逐个查，找到 N 个有拣货事件的记录后取多数
             for record in records:
                 name = fetch_pick_name_from_order(session, record)
                 if name:
@@ -224,13 +524,14 @@ def _resolve_one_wave(
             return (wave_no, picker)
         except Exception as exc:
             msg = str(exc)
-            if "Query in progress" in msg and attempt < max_retries:
+            if attempt >= max_retries:
+                break
+            if "Query in progress" in msg:
                 time_module.sleep(1.5 + _random.random() * 2)
-                continue
-            if attempt < max_retries:
-                time_module.sleep(0.5)
-    return (wave_no, "")
+            else:
+                time_module.sleep(0.6 + _random.random())
 
+    return (wave_no, "")
 
 def resolve_picker_names(
     wave_nos: list[str],
@@ -241,34 +542,36 @@ def resolve_picker_names(
     sample_limit: int = 3,
     wave_limit: int = 0,
     sleep_seconds: float = 0.0,
+    max_pages: int = 50,
+    require_all: bool = True,
 ) -> dict[str, str]:
-    """批量解析波次号对应的拣货人姓名（串行）"""
-    session = create_omp_session(storage_state)
+    """Resolve picker names serially. Raises when require_all=True and any wave is missing."""
+    target_wave_nos = list(dict.fromkeys(wave_nos[:wave_limit] if wave_limit > 0 else wave_nos))
     result: dict[str, str] = {}
-    target_wave_nos = wave_nos[:wave_limit] if wave_limit > 0 else wave_nos
 
     for index, wave_no in enumerate(target_wave_nos, 1):
         if not wave_no:
             continue
-        try:
-            records = fetch_delivery_records_by_wave(session, wave_no, start_time, end_time, page_size)
-            names: list[str] = []
-            for record in records[:sample_limit]:
-                name = fetch_pick_name_from_order(session, record)
-                if name:
-                    names.append(name)
-            if names:
-                result[wave_no] = Counter(names).most_common(1)[0][0]
-            print(f"picker {index}/{len(target_wave_nos)} {wave_no}: {result.get(wave_no, '') or '-'}", flush=True)
-        except Exception as exc:
-            result[wave_no] = ""
-            print(f"picker {index}/{len(target_wave_nos)} {wave_no}: failed: {exc}", flush=True)
-
+        _, picker = _resolve_one_wave(
+            wave_no,
+            storage_state,
+            start_time,
+            end_time,
+            page_size,
+            sample_limit,
+            max_retries=6,
+            max_pages=max_pages,
+        )
+        if picker:
+            result[wave_no] = picker
+        print(f"picker {index}/{len(target_wave_nos)} {wave_no}: {picker or '-'}", flush=True)
         if sleep_seconds > 0:
             time_module.sleep(sleep_seconds)
 
+    missing = [wave_no for wave_no in target_wave_nos if wave_no and not result.get(wave_no)]
+    if missing and require_all:
+        raise RuntimeError("Missing picker names for waves: " + ", ".join(missing))
     return result
-
 
 def resolve_picker_names_parallel(
     wave_nos: list[str],
@@ -280,42 +583,70 @@ def resolve_picker_names_parallel(
     wave_limit: int = 0,
     max_workers: int = 4,
     sleep_seconds: float = 0.0,
+    max_pages: int = 50,
+    require_all: bool = True,
+    retry_rounds: int = 3,
 ) -> dict[str, str]:
-    """批量解析波次号对应的拣货人姓名（并发版，含限流重试 + 错峰提交）
+    """Resolve picker names quickly, then retry missing waves until complete.
 
-    max_workers 默认 4，OMP 服务端并发过高会返回 "Query in progress"。
+    First pass uses bounded concurrency. Missing waves are retried with lower
+    concurrency and higher retry counts. When require_all=True, the function
+    raises instead of returning a partial name map.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    target_wave_nos = wave_nos[:wave_limit] if wave_limit > 0 else wave_nos
+    target_wave_nos = list(dict.fromkeys(wave_nos[:wave_limit] if wave_limit > 0 else wave_nos))
+    target_wave_nos = [wave_no for wave_no in target_wave_nos if wave_no]
     result: dict[str, str] = {}
     total = len(target_wave_nos)
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {}
-        stagger = 0
-        for wave_no in target_wave_nos:
-            if not wave_no:
-                continue
-            # 错峰提交：每个间隔 0.25s，避免 burst 触发限流
-            if stagger > 0:
-                time_module.sleep(sleep_seconds or 0.25)
-            futures[executor.submit(
-                _resolve_one_wave, wave_no, storage_state,
-                start_time, end_time, page_size, sample_limit,
-            )] = wave_no
-            stagger += 1
+    def run_batch(batch: list[str], workers: int, max_retries: int, label: str) -> None:
+        if not batch:
+            return
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+            futures = {}
+            for index, wave_no in enumerate(batch):
+                if index > 0:
+                    time_module.sleep(sleep_seconds or 0.25)
+                futures[executor.submit(
+                    _resolve_one_wave,
+                    wave_no,
+                    storage_state,
+                    start_time,
+                    end_time,
+                    page_size,
+                    sample_limit,
+                    max_retries=max_retries,
+                    max_pages=max_pages,
+                )] = wave_no
 
-        done = 0
-        for future in as_completed(futures):
-            wave_no, picker = future.result()
-            done += 1
-            if picker:
-                result[wave_no] = picker
-            print(f"picker {done}/{total} {wave_no}: {picker or '-'}", flush=True)
+            done = 0
+            for future in as_completed(futures):
+                wave_no, picker = future.result()
+                done += 1
+                if picker:
+                    result[wave_no] = picker
+                print(f"{label} {done}/{len(batch)} {wave_no}: {picker or '-'}", flush=True)
 
+    run_batch(target_wave_nos, max_workers, 3, "picker")
+
+    for round_index in range(1, retry_rounds + 1):
+        missed = [wave_no for wave_no in target_wave_nos if not result.get(wave_no)]
+        if not missed:
+            break
+        workers = 2 if round_index < retry_rounds else 1
+        max_retries = 5 + round_index * 2
+        print(f"\nRetrying {len(missed)} missed picker waves, round {round_index}/{retry_rounds} ...", flush=True)
+        run_batch(missed, workers, max_retries, f"retry{round_index}")
+
+    missing = [wave_no for wave_no in target_wave_nos if not result.get(wave_no)]
+    if missing and require_all:
+        raise RuntimeError(
+            "Missing picker names for waves after retries: " + ", ".join(missing)
+        )
+
+    print(f"picker names resolved: {len(result)}/{total}", flush=True)
     return result
-
 
 def create_export_task(
     session: requests.Session,

@@ -2,7 +2,7 @@
 
 流程:
   1. 加载原始导出 Excel
-  2. 运行出库波次 KPI     → 新增 sheet: 拣货时间去除, 波次号去重统计
+  2. 运行出库波次 KPI     → 新增 sheet: 拣货时间窗口, 波次号去重统计
   3. 运行拣货人绩效 KPI   → 新增 sheet: 拣货人绩效汇总, 拣货人日报, 拣货人排名
   4. 运行出库时效 KPI     → 新增 sheet: 时效汇总, 按波次时效, 时效分布, SLA达成率
   5. 清理无关 sheet，保存一次
@@ -51,13 +51,38 @@ def main() -> None:
     parser.add_argument("--picker-sample-limit", type=int, default=2)
     parser.add_argument("--picker-wave-limit", type=int, default=0)
     parser.add_argument("--picker-sleep", type=float, default=0.0)
+    parser.add_argument("--picker-max-workers", type=int, default=4)
+    parser.add_argument("--picker-max-pages", type=int, default=50)
+    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--allow-missing-picker-names", action="store_true")
 
     # 跳过特定步骤
     parser.add_argument("--skip-delivery-kpi", action="store_true")
     parser.add_argument("--skip-picker-kpi", action="store_true")
     parser.add_argument("--skip-leadtime-kpi", action="store_true")
+    parser.add_argument("--skip-single-review-kpi", action="store_true")
+
+    # KPI 选择（逗号分隔: delivery,picker,leadtime,single_review）
+    parser.add_argument("--kpis", default="",
+                        help="Comma-separated KPI list: delivery,picker,leadtime,single_review")
+
+    # 复核人查询参数（KPI #2: 一单一件复核）
+    parser.add_argument("--fetch-reviewer-names", action="store_true",
+                        help="Fetch reviewer names from OMP API for single-review KPI")
+    parser.add_argument("--reviewer-start-time", default="")
+    parser.add_argument("--reviewer-end-time", default="")
+    parser.add_argument("--reviewer-page-size", type=int, default=20)
+    parser.add_argument("--reviewer-sample-limit", type=int, default=3)
+    parser.add_argument("--reviewer-wave-limit", type=int, default=0)
+    parser.add_argument("--reviewer-max-workers", type=int, default=4)
 
     args = parser.parse_args()
+
+    # 如果指定了 --kpis，则只运行指定的 KPI
+    kpi_filter: set[str] | None = None
+    if args.kpis:
+        kpi_filter = {k.strip() for k in args.kpis.split(",") if k.strip()}
+        print(f"KPI filter: {kpi_filter}")
     kpi_day = datetime.strptime(args.kpi_date, "%Y-%m-%d").date()
 
     # ── 步骤 1-2: 导出 ─────────────────────────────────────────
@@ -100,7 +125,8 @@ def main() -> None:
     generated_sheets: list[str] = []
 
     # ── KPI #1: 出库波次 KPI ───────────────────────────────────
-    if not args.skip_delivery_kpi:
+    run_delivery = (kpi_filter is None or "delivery" in kpi_filter) and not args.skip_delivery_kpi
+    if run_delivery:
         print(f"\n{'='*60}")
         print("KPI #1: Delivery wave summary")
         print(f"{'='*60}")
@@ -111,7 +137,7 @@ def main() -> None:
             collect_wave_groups,
             picker_search_window,
             kpi_window,
-            pick_time_exclusion_window,
+            pick_time_window,
         )
         from omp_api import resolve_picker_names_parallel
 
@@ -131,22 +157,28 @@ def main() -> None:
                 page_size=args.picker_page_size,
                 sample_limit=args.picker_sample_limit,
                 wave_limit=args.picker_wave_limit,
+                sleep_seconds=args.picker_sleep,
+                max_workers=args.picker_max_workers,
+                max_pages=args.picker_max_pages,
+                retry_rounds=args.picker_retry_rounds,
+                require_all=not args.allow_missing_picker_names,
             )
 
         wave_count = build_summary_sheet(wb, kpi_day, args.name, picker_names)
-        generated_sheets.extend(["拣货时间去除", "波次号去重统计"])
+        generated_sheets.extend(["拣货时间窗口", "波次号去重统计"])
 
         start_at, end_at = kpi_window(kpi_day)
-        exclude_start, exclude_end = pick_time_exclusion_window(kpi_day)
+        pick_start, pick_end = pick_time_window(kpi_day)
         print(f"KPI window: {start_at} ~ {end_at}")
-        print(f"Exclusion:  {exclude_start} ~ {exclude_end}")
+        print(f"Pick window: {pick_start} ~ {pick_end}")
         print(f"Kept: {kept_rows}, Removed: {removed_rows}, Waves: {wave_count}")
         if args.fetch_picker_names:
             found = sum(1 for v in picker_names.values() if v)
             print(f"Picker names: {found}/{len(picker_names)}")
 
     # ── KPI #2: 拣货人绩效 ─────────────────────────────────────
-    if not args.skip_picker_kpi:
+    run_picker = (kpi_filter is None or "picker" in kpi_filter) and not args.skip_picker_kpi
+    if run_picker:
         print(f"\n{'='*60}")
         print("KPI #2: Picker performance")
         print(f"{'='*60}")
@@ -186,6 +218,11 @@ def main() -> None:
                 page_size=args.picker_page_size,
                 sample_limit=args.picker_sample_limit,
                 wave_limit=args.picker_wave_limit,
+                sleep_seconds=args.picker_sleep,
+                max_workers=args.picker_max_workers,
+                max_pages=args.picker_max_pages,
+                retry_rounds=args.picker_retry_rounds,
+                require_all=not args.allow_missing_picker_names,
             )
 
         rows = extract_rows_with_picker(wb, kpi_day, picker_names)
@@ -202,7 +239,8 @@ def main() -> None:
                 print(f"  {i}. {s['picker']}: {s['total_qty']} pcs, {s['efficiency_per_hour']} pcs/hr")
 
     # ── KPI #3: 出库时效 ───────────────────────────────────────
-    if not args.skip_leadtime_kpi:
+    run_leadtime = (kpi_filter is None or "leadtime" in kpi_filter) and not args.skip_leadtime_kpi
+    if run_leadtime:
         print(f"\n{'='*60}")
         print("KPI #3: Delivery lead time")
         print(f"{'='*60}")
@@ -225,6 +263,70 @@ def main() -> None:
         print(f"Orders: {summary['总订单数']}")
         print(f"Avg create→ship: {summary['平均下单→发货(小时)']}h")
         print(f"12h SLA: {summary['12h出库率']}%, 24h: {summary['24h出库率']}%, 48h: {summary['48h出库率']}%")
+
+    # ── KPI #4: 一单一件复核 ───────────────────────────────────
+    run_single_review = (kpi_filter is None or "single_review" in kpi_filter) and not args.skip_single_review_kpi
+    if run_single_review:
+        print(f"\n{'='*60}")
+        print("KPI #4: 一单一件复核 (single-review)")
+        print(f"{'='*60}")
+
+        from clean_single_review_kpi import (
+            extract_qualified_rows,
+            resolve_reviewers_for_rows,
+            build_detail_sheet as build_review_detail,
+            build_summary_sheet as build_review_summary,
+            build_anomaly_sheet as build_review_anomaly,
+            aggregate_reviewer_stats,
+            count_anomalies_by_reviewer,
+        )
+        from omp_api import resolve_reviewer_names_parallel
+        from kpi_common import kpi_window as get_kpi_window
+
+        # Extract qualified rows + anomalies
+        extraction = extract_qualified_rows(wb, kpi_day)
+        qualified_rows = extraction["qualified_rows"]
+        anomalies = extraction["anomalies"]
+        wave_set = extraction["wave_set"]
+
+        kpi_start, kpi_end = extraction["kpi_start"], extraction["kpi_end"]
+        print(f"KPI window (review_time): {kpi_start} ~ {kpi_end}")
+
+        # Resolve reviewers
+        if args.fetch_reviewer_names and wave_set:
+            default_start, default_end = get_kpi_window(kpi_day)
+            start_time = args.reviewer_start_time or default_start.strftime("%Y-%m-%d %H:%M:%S")
+            end_time = args.reviewer_end_time or default_end.strftime("%Y-%m-%d %H:%M:%S")
+
+            resolve_reviewers_for_rows(
+                qualified_rows=qualified_rows,
+                wave_set=wave_set,
+                anomalies=anomalies,
+                storage_state=args.storage_state,
+                start_time=start_time,
+                end_time=end_time,
+                page_size=args.reviewer_page_size,
+                sample_limit=args.reviewer_sample_limit,
+                wave_limit=args.reviewer_wave_limit,
+                max_workers=args.reviewer_max_workers,
+            )
+
+        # Build sheets
+        build_review_detail(wb, qualified_rows, kpi_day)
+        anomaly_counts = count_anomalies_by_reviewer(anomalies, qualified_rows)
+        stats = aggregate_reviewer_stats(qualified_rows, anomaly_counts)
+        build_review_summary(wb, stats)
+        build_review_anomaly(wb, anomalies)
+
+        generated_sheets.extend(["一单一件复核明细", "一单一件复核KPI汇总", "一单一件复核异常"])
+
+        print(f"Qualified rows: {len(qualified_rows)}, Reviewers: {len(stats)}, Anomalies: {len(anomalies)}")
+        if stats:
+            print("Top 3 reviewers:")
+            for i, s in enumerate(stats[:3], 1):
+                eff_str = f"{s['orders_per_hour']}" if s['orders_per_hour'] != "" else "N/A"
+                print(f"  {i}. {s['name'] or s['account']}: {s['order_count']} orders, "
+                      f"{s['total_qty']} pcs, {eff_str} orders/hr")
 
     # ── 清理 & 保存 ────────────────────────────────────────────
     # 删除不在保留名单中的 sheet

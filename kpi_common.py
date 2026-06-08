@@ -79,6 +79,27 @@ def find_header_optional(headers: list[Any], candidates: str | Sequence[str]) ->
 
 
 def kpi_window(kpi_day: date) -> tuple[datetime, datetime]:
+    if kpi_day.weekday() == 0:
+        start_at = datetime.combine(kpi_day - timedelta(days=2), time(0, 0, 0))
+        end_at = datetime.combine(kpi_day - timedelta(days=1), time(22, 30, 0))
+    else:
+        start_at = datetime.combine(kpi_day - timedelta(days=2), time(22, 30, 0))
+        end_time = time(23, 59, 59) if kpi_day.weekday() == 5 else time(22, 30, 0)
+        end_at = datetime.combine(kpi_day - timedelta(days=1), end_time)
+    return start_at, end_at
+
+
+def delivery_creation_window(kpi_day: date) -> tuple[datetime, datetime]:
+    return kpi_window(kpi_day)
+
+
+def pick_time_window(kpi_day: date) -> tuple[datetime, datetime]:
+    start_at = datetime.combine(kpi_day - timedelta(days=1), time(22, 30, 0))
+    end_at = datetime.combine(kpi_day, time(11, 0, 0))
+    return start_at, end_at
+
+
+def legacy_kpi_window(kpi_day: date) -> tuple[datetime, datetime]:
     start_at = datetime.combine(kpi_day - timedelta(days=1), time(22, 30, 0))
     if kpi_day.weekday() == 4:
         end_at = datetime.combine(kpi_day, time(23, 59, 59))
@@ -88,13 +109,11 @@ def kpi_window(kpi_day: date) -> tuple[datetime, datetime]:
 
 
 def picker_search_window(kpi_day: date) -> tuple[datetime, datetime]:
-    return kpi_window(kpi_day)
+    return delivery_creation_window(kpi_day)
 
 
 def pick_time_exclusion_window(kpi_day: date) -> tuple[datetime, datetime]:
-    start_at = datetime.combine(kpi_day - timedelta(days=1), time(22, 30, 0))
-    end_at = datetime.combine(kpi_day, time(10, 30, 0))
-    return start_at, end_at
+    return pick_time_window(kpi_day)
 
 
 def format_date(value: date) -> str:
@@ -146,3 +165,62 @@ def auto_width(sheet: Any, max_width: int = 36) -> None:
 
 
 resize_columns = auto_width
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Header candidates — reusable across KPI modules
+# ═══════════════════════════════════════════════════════════════
+
+TOTAL_QTY_CANDIDATES = [
+    "Total Qty of SKU/总数量",
+    "Total Qty of SKU",
+    "总数量",
+    "总数",
+    "数量",
+    "Total Qty",
+    "Total Quantity",
+    "Qty",
+]
+
+REVIEW_TIME_CANDIDATES = [
+    "Review time/复核时间",
+    "Review time",
+    "复核时间",
+    "复合时间",
+    "Review Time",
+    "Check Time",
+    "Scan Time",
+]
+
+WAVE_NO_CANDIDATES_COMMON = [
+    "Wave No./关联波次号",
+    "Wave No.",
+    "关联波次号",
+    "波次号",
+    "波次",
+    "waveNo",
+    "Wave No",
+    "Wave Number",
+]
+
+DELIVERY_NO_CANDIDATES = [
+    "Outbound Order No/出库单号",
+    "Outbound Order No",
+    "Delivery No./出库单号",
+    "Delivery No.",
+    "出库单号",
+    "出库单",
+    "deliveryNo",
+    "Delivery No",
+    "Delivery Number",
+    "Order No./订单号",
+    "Order No.",
+    "订单号",
+]
+
+PICK_TIME_CANDIDATES = [
+    "Pick time/拣货时间",
+    "Pick time",
+    "拣货时间",
+    "pickTime",
+]

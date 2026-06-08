@@ -276,9 +276,9 @@ def build_distribution(workbook: Any, orders: list[dict[str, Any]]) -> None:
     c2s_values = [o["create_to_ship"] for o in orders if o["create_to_ship"] is not None]
     total = len(c2s_values) if c2s_values else 1
 
-    if DISTRIBUTION_SHEET in workbook.sheetnames:
-        del workbook[DISTRIBUTION_SHEET]
-    ws = workbook.create_sheet(DISTRIBUTION_SHEET)
+    if LEADTIME_DISTRIBUTION in workbook.sheetnames:
+        del workbook[LEADTIME_DISTRIBUTION]
+    ws = workbook.create_sheet(LEADTIME_DISTRIBUTION)
     ws.append(DISTRIBUTION_HEADERS)
 
     for label, low, high in buckets:
@@ -351,7 +351,7 @@ def clean_leadtime(
 
     # 删除不需要的 sheet
     for sheet_name in list(workbook.sheetnames):
-        if sheet_name not in (MAIN_SHEET, LEADTIME_SUMMARY, LEADTIME_BY_WAVE, DISTRIBUTION_SHEET, SLA_SHEET):
+        if sheet_name not in (MAIN_SHEET, LEADTIME_SUMMARY, LEADTIME_BY_WAVE, LEADTIME_DISTRIBUTION, SLA_SHEET):
             del workbook[sheet_name]
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

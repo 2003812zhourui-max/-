@@ -28,7 +28,7 @@ from kpi_common import (
     parse_datetime,
     parse_kpi_date,
     parse_number,
-    pick_time_exclusion_window,
+    pick_time_window,
     picker_search_window,
     round2,
 )
@@ -190,7 +190,7 @@ def extract_rows_with_picker(
     create_time_idx = find_header_optional(headers, CREATE_TIME_CANDIDATES)
     ship_time_idx = find_header_optional(headers, SHIP_TIME_CANDIDATES)
 
-    exclude_start, exclude_end = pick_time_exclusion_window(kpi_day)
+    window_start, window_end = pick_time_window(kpi_day)
 
     rows = []
     kept = 0
@@ -199,9 +199,7 @@ def extract_rows_with_picker(
         wave_no = str(row[wave_idx] or "").strip()
         pick_time = parse_datetime(row[pick_time_idx])
 
-        # 排除窗口内的数据不参与统计
-        should_remove = pick_time is not None and exclude_start <= pick_time <= exclude_end
-        if should_remove:
+        if pick_time is None or not (window_start <= pick_time <= window_end):
             removed += 1
             continue
         kept += 1
@@ -221,7 +219,7 @@ def extract_rows_with_picker(
             "ship_time": parse_datetime(row[ship_time_idx]) if ship_time_idx is not None else None,
         })
 
-    print(f"Pick time exclusion window: {exclude_start} ~ {exclude_end}")
+    print(f"Pick time window: {window_start} ~ {window_end}")
     print(f"Kept rows: {kept}, removed rows: {removed}")
     return rows
 
@@ -436,6 +434,10 @@ def clean_picker_performance(
             sample_limit=args.picker_sample_limit,
             wave_limit=args.picker_wave_limit,
             sleep_seconds=args.picker_sleep,
+            max_workers=getattr(args, "picker_max_workers", 4),
+            max_pages=getattr(args, "picker_max_pages", 50),
+            retry_rounds=getattr(args, "picker_retry_rounds", 3),
+            require_all=not getattr(args, "allow_missing_picker_names", False),
         )
 
     # 提取数据（附带拣货人）
@@ -490,6 +492,10 @@ def main() -> None:
     parser.add_argument("--picker-sample-limit", type=int, default=3)
     parser.add_argument("--picker-wave-limit", type=int, default=0, help="0 means all")
     parser.add_argument("--picker-sleep", type=float, default=0.0)
+    parser.add_argument("--picker-max-workers", type=int, default=4)
+    parser.add_argument("--picker-max-pages", type=int, default=50)
+    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--allow-missing-picker-names", action="store_true")
     args = parser.parse_args()
 
     input_path = Path(args.input).resolve()

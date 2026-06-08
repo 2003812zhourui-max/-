@@ -83,6 +83,10 @@ def run_kpi_delivery(args: argparse.Namespace, input_path: Path, output_dir: Pat
         picker_sample_limit=args.picker_sample_limit,
         picker_wave_limit=args.picker_wave_limit,
         picker_sleep=args.picker_sleep,
+        picker_max_workers=args.picker_max_workers,
+        picker_max_pages=args.picker_max_pages,
+        picker_retry_rounds=args.picker_retry_rounds,
+        allow_missing_picker_names=args.allow_missing_picker_names,
     )
     clean_workbook(input_path, output_path, kpi_day, clean_args)
     return output_path
@@ -107,6 +111,10 @@ def run_kpi_picker_performance(args: argparse.Namespace, input_path: Path, outpu
         picker_sample_limit=args.picker_sample_limit,
         picker_wave_limit=args.picker_wave_limit,
         picker_sleep=args.picker_sleep,
+        picker_max_workers=args.picker_max_workers,
+        picker_max_pages=args.picker_max_pages,
+        picker_retry_rounds=args.picker_retry_rounds,
+        allow_missing_picker_names=args.allow_missing_picker_names,
     )
     clean_picker_performance(input_path, output_path, kpi_day, perf_args)
     return output_path
@@ -148,6 +156,10 @@ def main() -> None:
     parser.add_argument("--picker-sample-limit", type=int, default=3)
     parser.add_argument("--picker-wave-limit", type=int, default=0)
     parser.add_argument("--picker-sleep", type=float, default=0.0)
+    parser.add_argument("--picker-max-workers", type=int, default=4)
+    parser.add_argument("--picker-max-pages", type=int, default=50)
+    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--allow-missing-picker-names", action="store_true")
 
     # 跳过特定步骤
     parser.add_argument("--skip-delivery-kpi", action="store_true")

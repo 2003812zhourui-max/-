@@ -28,6 +28,10 @@ def clean_args_from_pipeline_args(args: argparse.Namespace) -> Namespace:
         picker_sample_limit=args.picker_sample_limit,
         picker_wave_limit=args.picker_wave_limit,
         picker_sleep=args.picker_sleep,
+        picker_max_workers=args.picker_max_workers,
+        picker_max_pages=args.picker_max_pages,
+        picker_retry_rounds=args.picker_retry_rounds,
+        allow_missing_picker_names=args.allow_missing_picker_names,
         name=args.name,
     )
 
@@ -81,6 +85,10 @@ def main() -> None:
     parser.add_argument("--picker-sample-limit", type=int, default=3)
     parser.add_argument("--picker-wave-limit", type=int, default=0, help="Only fetch the first N wave picker names; 0 means all")
     parser.add_argument("--picker-sleep", type=float, default=0.0)
+    parser.add_argument("--picker-max-workers", type=int, default=4)
+    parser.add_argument("--picker-max-pages", type=int, default=50)
+    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--allow-missing-picker-names", action="store_true")
     args = parser.parse_args()
 
     run_delivery_kpi(args)
