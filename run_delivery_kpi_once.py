@@ -5,7 +5,7 @@ from argparse import Namespace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from clean_delivery_kpi import clean_workbook, kpi_window, parse_kpi_date
+from clean_delivery_kpi import MISSING_PICKER_NAME, clean_workbook, kpi_window, parse_kpi_date
 from export_delivery_once import build_payload, create_export_task, download_when_ready, session_from_args
 
 
@@ -19,6 +19,7 @@ def latest_completed_kpi_date(today: date | None = None) -> date:
 
 
 def clean_args_from_pipeline_args(args: argparse.Namespace) -> Namespace:
+    picker_cache = args.picker_cache or str(Path(args.output_dir) / "picker_names_cache.json")
     return Namespace(
         fetch_picker_names=args.fetch_picker_names,
         storage_state=args.storage_state,
@@ -31,6 +32,7 @@ def clean_args_from_pipeline_args(args: argparse.Namespace) -> Namespace:
         picker_max_workers=args.picker_max_workers,
         picker_max_pages=args.picker_max_pages,
         picker_retry_rounds=args.picker_retry_rounds,
+        picker_cache=picker_cache,
         allow_missing_picker_names=args.allow_missing_picker_names,
         name=args.name,
     )
@@ -77,7 +79,7 @@ def main() -> None:
     parser.add_argument("--output-dir", default="output")
     parser.add_argument("--attempts", type=int, default=30)
     parser.add_argument("--interval", type=int, default=10)
-    parser.add_argument("--name", default="", help="Fallback picker name when picker name cannot be fetched")
+    parser.add_argument("--name", default=MISSING_PICKER_NAME, help="Fallback picker name when picker name cannot be fetched")
     parser.add_argument("--fetch-picker-names", action="store_true", help="Fetch picker name from OMP progress logs")
     parser.add_argument("--picker-start-time", default="", help="Override wave search start time")
     parser.add_argument("--picker-end-time", default="", help="Override wave search end time")
@@ -87,7 +89,8 @@ def main() -> None:
     parser.add_argument("--picker-sleep", type=float, default=0.0)
     parser.add_argument("--picker-max-workers", type=int, default=4)
     parser.add_argument("--picker-max-pages", type=int, default=50)
-    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--picker-retry-rounds", type=int, default=5)
+    parser.add_argument("--picker-cache", default="", help="JSON cache for wave picker names")
     parser.add_argument("--allow-missing-picker-names", action="store_true")
     args = parser.parse_args()
 

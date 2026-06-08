@@ -436,8 +436,9 @@ def clean_picker_performance(
             sleep_seconds=args.picker_sleep,
             max_workers=getattr(args, "picker_max_workers", 4),
             max_pages=getattr(args, "picker_max_pages", 50),
-            retry_rounds=getattr(args, "picker_retry_rounds", 3),
-            require_all=not getattr(args, "allow_missing_picker_names", False),
+            retry_rounds=getattr(args, "picker_retry_rounds", 5),
+            require_all=False,
+            cache_path=getattr(args, "picker_cache", ""),
         )
 
     # 提取数据（附带拣货人）
@@ -494,7 +495,8 @@ def main() -> None:
     parser.add_argument("--picker-sleep", type=float, default=0.0)
     parser.add_argument("--picker-max-workers", type=int, default=4)
     parser.add_argument("--picker-max-pages", type=int, default=50)
-    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--picker-retry-rounds", type=int, default=5)
+    parser.add_argument("--picker-cache", default="", help="JSON cache for wave picker names")
     parser.add_argument("--allow-missing-picker-names", action="store_true")
     args = parser.parse_args()
 

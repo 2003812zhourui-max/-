@@ -28,6 +28,7 @@ MAIN_SHEET = "\u51fa\u5e93\u5355"
 FILTERED_SHEET = "\u62e3\u8d27\u65f6\u95f4\u7a97\u53e3"
 SUMMARY_SHEET = "\u6ce2\u6b21\u53f7\u53bb\u91cd\u7edf\u8ba1"
 PICKER_SUMMARY_SHEET = "\u62e3\u8d27\u4eba\u6c47\u603b"
+MISSING_PICKER_NAME = "OMS\u6ca1\u6709"
 
 PICK_TIME_HEADER = "Pick time/\u62e3\u8d27\u65f6\u95f4"
 WAVE_NO_HEADER = "Wave No./\u5173\u8054\u6ce2\u6b21\u53f7"
@@ -157,7 +158,7 @@ def build_summary_sheet(
                 report_date,
                 report_week,
                 report_month,
-                picker_names.get(wave_no) or fallback_name,
+                picker_names.get(wave_no) or fallback_name or MISSING_PICKER_NAME,
                 wave_no,
                 qty_value,
                 group["count"],
@@ -318,8 +319,9 @@ def clean_workbook(input_path: Path, output_path: Path, kpi_day: date, args: arg
             sleep_seconds=args.picker_sleep,
             max_workers=getattr(args, "picker_max_workers", 4),
             max_pages=getattr(args, "picker_max_pages", 50),
-            retry_rounds=getattr(args, "picker_retry_rounds", 3),
-            require_all=not getattr(args, "allow_missing_picker_names", False),
+            retry_rounds=getattr(args, "picker_retry_rounds", 5),
+            require_all=False,
+            cache_path=getattr(args, "picker_cache", ""),
         )
 
     wave_count = build_summary_sheet(workbook, kpi_day, args.name, picker_names)
@@ -337,7 +339,9 @@ def clean_workbook(input_path: Path, output_path: Path, kpi_day: date, args: arg
     print(f"wave summary rows: {wave_count}")
     print(f"picker summary rows: {picker_count}")
     if args.fetch_picker_names:
+        missing_count = wave_count - sum(1 for value in picker_names.values() if value)
         print(f"picker names found: {sum(1 for value in picker_names.values() if value)}")
+        print(f"picker names fallback OMS\u6ca1\u6709: {missing_count}")
     print(f"output file: {output_path.resolve()}")
 
 
@@ -345,7 +349,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Clean OMP delivery export Excel and build KPI wave summary.")
     parser.add_argument("input", help="Raw exported Excel file path")
     parser.add_argument("--kpi-date", required=True, help="KPI date, YYYY-MM-DD, for example 2026-06-02")
-    parser.add_argument("--name", default="", help="Fallback name when picker name cannot be fetched")
+    parser.add_argument("--name", default=MISSING_PICKER_NAME, help="Fallback name when picker name cannot be fetched")
     parser.add_argument("--output", default="", help="Output Excel path, default writes to output directory")
     parser.add_argument("--fetch-picker-names", action="store_true", help="Fetch picker name from OMP progress logs")
     parser.add_argument("--storage-state", default="", help="Optional Playwright storage_state JSON")
@@ -357,7 +361,8 @@ def main() -> None:
     parser.add_argument("--picker-sleep", type=float, default=0.0)
     parser.add_argument("--picker-max-workers", type=int, default=4)
     parser.add_argument("--picker-max-pages", type=int, default=50)
-    parser.add_argument("--picker-retry-rounds", type=int, default=3)
+    parser.add_argument("--picker-retry-rounds", type=int, default=5)
+    parser.add_argument("--picker-cache", default="", help="JSON cache for wave picker names")
     parser.add_argument("--allow-missing-picker-names", action="store_true")
     args = parser.parse_args()
 

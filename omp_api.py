@@ -16,6 +16,13 @@ from track_key import track_key_for_text
 API_ORIGIN = "https://omp.xlwms.com"
 
 
+class PickerNamesMissingError(RuntimeError):
+    def __init__(self, message: str, picker_names: dict[str, str], missing_waves: list[str]) -> None:
+        super().__init__(message)
+        self.picker_names = dict(picker_names)
+        self.missing_waves = list(missing_waves)
+
+
 def compact_json_text(value: Any) -> str:
     # NOTE: ensure_ascii=True is REQUIRED to match browser JSON.stringify behavior
     # for Track-Key signing. The browser's signer hashes the \uXXXX escaped form.
@@ -533,6 +540,40 @@ def _resolve_one_wave(
 
     return (wave_no, "")
 
+def _load_picker_cache(cache_path: str) -> dict[str, str]:
+    if not cache_path:
+        return {}
+    path = Path(cache_path)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(wave_no).strip(): str(name).strip()
+        for wave_no, name in data.items()
+        if str(wave_no).strip() and str(name).strip()
+    }
+
+
+def _save_picker_cache(cache_path: str, values: dict[str, str]) -> None:
+    if not cache_path or not values:
+        return
+    path = Path(cache_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    current = _load_picker_cache(cache_path)
+    current.update({wave_no: name for wave_no, name in values.items() if wave_no and name})
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{int(time_module.time() * 1000)}.tmp")
+    tmp_path.write_text(
+        json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    tmp_path.replace(path)
+
+
 def resolve_picker_names(
     wave_nos: list[str],
     storage_state: str,
@@ -544,12 +585,21 @@ def resolve_picker_names(
     sleep_seconds: float = 0.0,
     max_pages: int = 50,
     require_all: bool = True,
+    cache_path: str = "",
 ) -> dict[str, str]:
     """Resolve picker names serially. Raises when require_all=True and any wave is missing."""
     target_wave_nos = list(dict.fromkeys(wave_nos[:wave_limit] if wave_limit > 0 else wave_nos))
-    result: dict[str, str] = {}
+    cache = _load_picker_cache(cache_path)
+    result: dict[str, str] = {
+        wave_no: cache[wave_no]
+        for wave_no in target_wave_nos
+        if wave_no and cache.get(wave_no)
+    }
+    if result:
+        print(f"picker cache hit: {len(result)}/{len(target_wave_nos)}", flush=True)
 
-    for index, wave_no in enumerate(target_wave_nos, 1):
+    missing_targets = [wave_no for wave_no in target_wave_nos if wave_no and not result.get(wave_no)]
+    for index, wave_no in enumerate(missing_targets, 1):
         if not wave_no:
             continue
         _, picker = _resolve_one_wave(
@@ -564,13 +614,18 @@ def resolve_picker_names(
         )
         if picker:
             result[wave_no] = picker
-        print(f"picker {index}/{len(target_wave_nos)} {wave_no}: {picker or '-'}", flush=True)
+            _save_picker_cache(cache_path, {wave_no: picker})
+        print(f"picker {index}/{len(missing_targets)} {wave_no}: {picker or '-'}", flush=True)
         if sleep_seconds > 0:
             time_module.sleep(sleep_seconds)
 
     missing = [wave_no for wave_no in target_wave_nos if wave_no and not result.get(wave_no)]
     if missing and require_all:
-        raise RuntimeError("Missing picker names for waves: " + ", ".join(missing))
+        raise PickerNamesMissingError(
+            "Missing picker names for waves: " + ", ".join(missing),
+            result,
+            missing,
+        )
     return result
 
 def resolve_picker_names_parallel(
@@ -585,7 +640,8 @@ def resolve_picker_names_parallel(
     sleep_seconds: float = 0.0,
     max_pages: int = 50,
     require_all: bool = True,
-    retry_rounds: int = 3,
+    retry_rounds: int = 5,
+    cache_path: str = "",
 ) -> dict[str, str]:
     """Resolve picker names quickly, then retry missing waves until complete.
 
@@ -597,8 +653,15 @@ def resolve_picker_names_parallel(
 
     target_wave_nos = list(dict.fromkeys(wave_nos[:wave_limit] if wave_limit > 0 else wave_nos))
     target_wave_nos = [wave_no for wave_no in target_wave_nos if wave_no]
-    result: dict[str, str] = {}
+    cache = _load_picker_cache(cache_path)
+    result: dict[str, str] = {
+        wave_no: cache[wave_no]
+        for wave_no in target_wave_nos
+        if cache.get(wave_no)
+    }
     total = len(target_wave_nos)
+    if result:
+        print(f"picker cache hit: {len(result)}/{total}", flush=True)
 
     def run_batch(batch: list[str], workers: int, max_retries: int, label: str) -> None:
         if not batch:
@@ -626,9 +689,11 @@ def resolve_picker_names_parallel(
                 done += 1
                 if picker:
                     result[wave_no] = picker
+                    _save_picker_cache(cache_path, {wave_no: picker})
                 print(f"{label} {done}/{len(batch)} {wave_no}: {picker or '-'}", flush=True)
 
-    run_batch(target_wave_nos, max_workers, 3, "picker")
+    first_pass = [wave_no for wave_no in target_wave_nos if not result.get(wave_no)]
+    run_batch(first_pass, max_workers, 3, "picker")
 
     for round_index in range(1, retry_rounds + 1):
         missed = [wave_no for wave_no in target_wave_nos if not result.get(wave_no)]
@@ -641,8 +706,10 @@ def resolve_picker_names_parallel(
 
     missing = [wave_no for wave_no in target_wave_nos if not result.get(wave_no)]
     if missing and require_all:
-        raise RuntimeError(
-            "Missing picker names for waves after retries: " + ", ".join(missing)
+        raise PickerNamesMissingError(
+            "Missing picker names for waves after retries: " + ", ".join(missing),
+            result,
+            missing,
         )
 
     print(f"picker names resolved: {len(result)}/{total}", flush=True)

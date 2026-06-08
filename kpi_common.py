@@ -109,7 +109,9 @@ def legacy_kpi_window(kpi_day: date) -> tuple[datetime, datetime]:
 
 
 def picker_search_window(kpi_day: date) -> tuple[datetime, datetime]:
-    return delivery_creation_window(kpi_day)
+    creation_start, _ = delivery_creation_window(kpi_day)
+    _, pick_end = pick_time_window(kpi_day)
+    return creation_start, pick_end
 
 
 def pick_time_exclusion_window(kpi_day: date) -> tuple[datetime, datetime]:
